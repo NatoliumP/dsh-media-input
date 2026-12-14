@@ -1,0 +1,35 @@
+- insert:
+    - id: dsh-media-input
+      name: '@local/dsh-media-input'
+      config:
+        enabled: true
+        discoverRoutes: true
+        maxFileBytes: 104857600
+        maxAudioSeconds: 1200
+        maxVideoSeconds: 1200
+        maxInlineBytes: 18874368
+        requestTimeoutMs: 600000
+        maxFallbackVideoSeconds: 60
+        maxFallbackFrames: 24
+        providers:
+          openai:
+            family: openai
+            protocol: openai-responses
+            apiKeyEnv: OPENAI_API_KEY
+            baseURL: https://api.openai.com/v1
+            audio: true
+            video: true
+            audioModels: []
+            videoModels: []
+            videoMode: server
+            upload: files
+          gemini:
+            family: google
+            protocol: gemini
+            apiKeyEnv: GEMINI_API_KEY
+            baseURL: https://generativelanguage.googleapis.com/v1beta
+            audio: true
+            video: true
+            audioModels: []
+            videoModels: []
+            upload: files

@@ -1,0 +1,37 @@
+{
+  "name": "@local/dsh-media-input",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Direct audio and video input for GPT- and Gemini-class multimodal models.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./config": "./config.js",
+    "./media": "./media.js",
+    "./provider": "./provider.js",
+    "./uploads": "./uploads.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "config.js",
+    "media.js",
+    "provider.js",
+    "uploads.js",
+    "cordis.patch.yml",
+    "README.md",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Audio and video input",
+    "description": "Attach audio and video directly in conversation and send it to multimodal models through OpenAI Responses, compatible Chat Completions, or Gemini routes."
+  }
+}

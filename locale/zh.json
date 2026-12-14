@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "音视频输入",
+    "description": "在对话中直接附加音频和视频，通过 OpenAI Responses、兼容 Chat Completions 或 Gemini 路由发送给多模态模型。"
+  }
+}
