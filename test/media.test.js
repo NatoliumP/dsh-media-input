@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { probe, videoReply } from '../media.js';
+import { cutSegment, probe, videoReply } from '../media.js';
 
 const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
 let directory;
@@ -209,5 +209,50 @@ describe('videoReply()', () => {
       assert.equal(error.message.includes(videoMp4), false);
       return true;
     });
+  });
+});
+
+describe('cutSegment()', () => {
+  it('cuts a bounded audio range into mono MP3', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-media-cut-'));
+    try {
+      const out = join(dir, 'part.mp3');
+      const result = await cutSegment({
+        path: audioWav, kind: 'audio', duration: 1.5, hasAudio: true,
+      }, { start: 0.2, duration: 0.6, outPath: out }, AbortSignal.timeout(60_000));
+      assert.equal(result.mime, 'audio/mpeg');
+      const info = await probe(out);
+      assert.equal(info.kind, 'audio');
+      assert.equal(info.mime, 'audio/mpeg');
+      assert.ok(info.duration > 0.4 && info.duration < 0.9, `unexpected audio segment duration: ${info.duration}`);
+      assert.equal(result.bytes > 100, true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cuts a bounded video range into small H.264/AAC MP4', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-media-cut-'));
+    try {
+      const out = join(dir, 'part.mp4');
+      const result = await cutSegment({
+        path: videoMp4, kind: 'video', duration: 2, width: 96, height: 64, hasAudio: true,
+      }, { start: 0.2, duration: 0.9, outPath: out, videoWidth: 64, videoFps: 2 }, AbortSignal.timeout(60_000));
+      assert.equal(result.mime, 'video/mp4');
+      const info = await probe(out);
+      assert.equal(info.kind, 'video');
+      assert.equal(info.mime, 'video/mp4');
+      assert.equal(info.hasAudio, true);
+      assert.ok(info.width <= 64, `unexpected width: ${info.width}`);
+      assert.ok(info.duration > 0.5 && info.duration < 1.3, `unexpected video segment duration: ${info.duration}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an invalid segment output path', async () => {
+    await assert.rejects(cutSegment({
+      path: audioWav, kind: 'audio', duration: 1.5,
+    }, { start: 0, duration: 0.5 }, AbortSignal.timeout(10_000)), { code: 'INVALID_INPUT' });
   });
 });

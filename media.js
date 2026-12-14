@@ -10,6 +10,7 @@ const MAX_FRAME_DATA_BYTES = 8 * 1024 ** 2;
 const MAX_AUDIO_BYTES = 4 * 1024 ** 2;
 const MAX_PROBE_MS = 15_000;
 const MAX_FFMPEG_MS = 45_000;
+const MAX_SEGMENT_MS = 300_000;
 const MAX_CLIP_SECONDS = 60;
 const MAX_FPS = 8;
 const MAX_FRAMES = 240;
@@ -412,6 +413,61 @@ async function readAudio(path, options, signal) {
     '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
     '-f', 'wav', 'pipe:1',
   ], { signal, timeoutMs: MAX_FFMPEG_MS, maxOutputBytes: MAX_AUDIO_BYTES });
+}
+
+/** Cut one local media range into a small model-friendly segment file.
+ * Audio becomes mono MP3; video becomes H.264/AAC MP4 bounded in width and frame rate.
+ * The caller owns the temporary output directory.
+ */
+export async function cutSegment(asset, options, signal) {
+  checkAbort(signal);
+  if (!asset || (asset.kind !== 'audio' && asset.kind !== 'video') || typeof asset.path !== 'string') {
+    throw mediaError('INVALID_ASSET');
+  }
+  const start = options?.start ?? 0;
+  const duration = options?.duration;
+  if (!boundedNumber(start, 0, 24 * 60 * 60) || !finitePositive(duration) || duration > 24 * 60 * 60) {
+    throw mediaError('INVALID_RANGE');
+  }
+  if (typeof options?.outPath !== 'string' || options.outPath.length === 0) throw mediaError('INVALID_INPUT');
+  const outPath = safePath(options.outPath);
+  const { path: localPath } = await assertLocalRegularFile(asset.path, signal);
+  await sniffPlaylist(localPath, signal);
+  const command = executable('FFMPEG_PATH', 'ffmpeg');
+  const inputArgs = [
+    '-hide_banner', '-loglevel', 'error', '-nostdin',
+    '-protocol_whitelist', 'file,pipe',
+    '-ss', String(start), '-t', String(duration),
+    '-i', localPath,
+  ];
+  let args;
+  if (asset.kind === 'audio') {
+    args = [
+      ...inputArgs,
+      '-map', '0:a:0', '-vn', '-sn', '-dn',
+      '-ac', '1', '-ar', '24000', '-c:a', 'libmp3lame', '-b:a', '64k',
+      '-y', outPath,
+    ];
+  } else {
+    const width = Math.max(64, Math.min(1920, Math.round(Number(options.videoWidth) || 640)));
+    const fps = Math.max(0.25, Math.min(8, Number(options.videoFps) || 2));
+    args = [
+      ...inputArgs,
+      '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn',
+      '-vf', `scale=w='trunc(min(${width},iw)/2)*2':h=-2,fps=${fps}`,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '64k', '-ac', '1', '-ar', '24000',
+      '-movflags', '+faststart', '-y', outPath,
+    ];
+  }
+  await runBounded(command, args, { signal, timeoutMs: MAX_SEGMENT_MS, maxOutputBytes: 128 * 1024 });
+  const info = await lstat(outPath).catch(() => null);
+  if (!info?.isFile() || info.isSymbolicLink() || info.size <= 0) throw mediaError('SEGMENT_FAILED');
+  return {
+    path: outPath,
+    bytes: info.size,
+    mime: asset.kind === 'audio' ? 'audio/mpeg' : 'video/mp4',
+  };
 }
 
 /** Fulfil one OpenAI Responses API client-side video metadata/read tool call. */

@@ -4,13 +4,22 @@
       config:
         enabled: true
         discoverRoutes: true
-        maxFileBytes: 104857600
-        maxAudioSeconds: 1200
-        maxVideoSeconds: 1200
+        maxFileBytes: 1073741824
+        maxAudioSeconds: 7200
+        maxVideoSeconds: 7200
         maxInlineBytes: 18874368
         requestTimeoutMs: 600000
         maxFallbackVideoSeconds: 60
         maxFallbackFrames: 24
+        segmentSeconds: 240
+        segmentOverlapSeconds: 2
+        segmentConcurrency: 2
+        segmentTimeoutMs: 180000
+        segmentMaxTokens: 3072
+        segmentRetries: 1
+        segmentMaxSegments: 200
+        segmentVideoFps: 2
+        segmentVideoWidth: 640
         providers:
           openai:
             family: openai

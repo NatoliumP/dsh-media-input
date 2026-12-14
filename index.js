@@ -30,6 +30,9 @@ function failureChunk(error, signal) {
       case 'MEDIA_ROUTE_UNSUPPORTED': message = '当前模型路由未配置音视频直传。'; break;
       case 'MEDIA_ROUTE_INVALID': message = '媒体模型路由配置无效。'; break;
       case 'MEDIA_VIDEO_LOOP_LIMIT': message = '视频读取步骤超过上限。'; break;
+      case 'MEDIA_SEGMENT_LIMIT': message = '媒体需要的分段数量超过上限。'; break;
+      case 'MEDIA_SEGMENT_FAILED': message = '媒体分段处理失败。'; break;
+      case 'EMPTY_RESPONSE': message = '媒体模型返回了空响应。'; break;
       default: message = '媒体模型请求失败。';
     }
   }
@@ -46,9 +49,12 @@ export function apply(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig);
   const discovery = createDiscovery(ctx, config);
   const uploader = createUploader();
-  const cache = { assets: new Map(), hash: new Map() };
+  const cache = { assets: new Map(), hash: new Map(), segmentAnalyses: new Map() };
   ctx.effect(() => () => {
     uploader.dispose().catch(() => {});
+    cache.assets.clear();
+    cache.hash.clear();
+    cache.segmentAnalyses.clear();
   });
   ctx.on('llm/adapters-updated', () => discovery.invalidate());
   ctx.on('llm/models-updated', () => discovery.invalidate());

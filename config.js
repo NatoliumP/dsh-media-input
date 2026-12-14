@@ -66,18 +66,32 @@ export const DEFAULT_PROVIDERS = Object.freeze({
 export const DEFAULT_CONFIG = Object.freeze({
   enabled: true,
   discoverRoutes: true,
-  maxFileBytes: 100 * 1024 * 1024,
-  maxAudioSeconds: 20 * 60,
-  maxVideoSeconds: 20 * 60,
+  maxFileBytes: 1024 * 1024 * 1024,
+  maxAudioSeconds: 2 * 60 * 60,
+  maxVideoSeconds: 2 * 60 * 60,
   maxInlineBytes: 18 * 1024 * 1024,
   requestTimeoutMs: 10 * 60 * 1000,
   maxFallbackVideoSeconds: 60,
   maxFallbackFrames: 24,
+  // Long single media is split into bounded, separately-timed model calls.
+  segmentSeconds: 240,
+  segmentOverlapSeconds: 2,
+  segmentConcurrency: 2,
+  segmentTimeoutMs: 3 * 60 * 1000,
+  segmentMaxTokens: 3072,
+  segmentRetries: 1,
+  segmentMaxSegments: 200,
+  segmentVideoFps: 2,
+  segmentVideoWidth: 640,
   providers: Object.freeze({}),
 });
 
 function positiveNumber(value, fallback) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function nonNegativeNumber(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
 function plainObject(value) {
@@ -86,6 +100,10 @@ function plainObject(value) {
 
 export function normalizeConfig(raw) {
   const input = plainObject(raw) ? raw : {};
+  const segmentSeconds = nonNegativeNumber(input.segmentSeconds, DEFAULT_CONFIG.segmentSeconds);
+  const overlap = nonNegativeNumber(input.segmentOverlapSeconds, DEFAULT_CONFIG.segmentOverlapSeconds);
+  const segmentOverlapSeconds = segmentSeconds > 0 ? Math.min(overlap, segmentSeconds * 0.5) : 0;
+  const requestTimeoutMs = positiveNumber(input.requestTimeoutMs, DEFAULT_CONFIG.requestTimeoutMs);
   const config = {
     ...DEFAULT_CONFIG,
     ...input,
@@ -95,9 +113,18 @@ export function normalizeConfig(raw) {
     maxAudioSeconds: positiveNumber(input.maxAudioSeconds, DEFAULT_CONFIG.maxAudioSeconds),
     maxVideoSeconds: positiveNumber(input.maxVideoSeconds, DEFAULT_CONFIG.maxVideoSeconds),
     maxInlineBytes: positiveNumber(input.maxInlineBytes, DEFAULT_CONFIG.maxInlineBytes),
-    requestTimeoutMs: positiveNumber(input.requestTimeoutMs, DEFAULT_CONFIG.requestTimeoutMs),
+    requestTimeoutMs,
     maxFallbackVideoSeconds: Math.min(60, positiveNumber(input.maxFallbackVideoSeconds, DEFAULT_CONFIG.maxFallbackVideoSeconds)),
     maxFallbackFrames: Math.min(240, Math.floor(positiveNumber(input.maxFallbackFrames, DEFAULT_CONFIG.maxFallbackFrames))),
+    segmentSeconds,
+    segmentOverlapSeconds,
+    segmentConcurrency: Math.max(1, Math.min(4, Math.floor(positiveNumber(input.segmentConcurrency, DEFAULT_CONFIG.segmentConcurrency)))),
+    segmentTimeoutMs: Math.min(requestTimeoutMs, positiveNumber(input.segmentTimeoutMs, DEFAULT_CONFIG.segmentTimeoutMs)),
+    segmentMaxTokens: Math.max(256, Math.min(16384, Math.floor(positiveNumber(input.segmentMaxTokens, DEFAULT_CONFIG.segmentMaxTokens)))),
+    segmentRetries: Math.max(0, Math.min(3, Math.floor(nonNegativeNumber(input.segmentRetries, DEFAULT_CONFIG.segmentRetries)))),
+    segmentMaxSegments: Math.max(1, Math.min(500, Math.floor(positiveNumber(input.segmentMaxSegments, DEFAULT_CONFIG.segmentMaxSegments)))),
+    segmentVideoFps: Math.max(0.25, Math.min(8, positiveNumber(input.segmentVideoFps, DEFAULT_CONFIG.segmentVideoFps))),
+    segmentVideoWidth: Math.max(64, Math.min(1920, Math.floor(positiveNumber(input.segmentVideoWidth, DEFAULT_CONFIG.segmentVideoWidth)))),
     providers: plainObject(input.providers) ? { ...input.providers } : {},
   };
   return config;

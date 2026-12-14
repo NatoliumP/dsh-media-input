@@ -509,6 +509,186 @@ describe('Gemini and OpenAI-compatible transports', () => {
   });
 });
 
+describe('long media segmentation', () => {
+  it('splits long audio into timed segment analyses, caches notes, and synthesizes with tools', async () => {
+    const requests = [];
+    let segmentCalls = 0;
+    let finalCalls = 0;
+    const fakeFetch = async (url, init) => {
+      const parsed = new URL(url);
+      assert.equal(parsed.pathname, '/v1/responses');
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      if (typeof body.instructions === 'string' && body.instructions.includes('分段观察员')) {
+        segmentCalls += 1;
+        assert.equal(body.tools, undefined);
+        const user = body.input.find((item) => item.role === 'user');
+        assert.ok(user.content.some((part) => part.type === 'input_audio' && part.audio_url?.startsWith('data:audio/mpeg;base64,')));
+        return sse(openAiResponseWriteEvents(`segment-note-${segmentCalls}`));
+      }
+      finalCalls += 1;
+      assert.ok(body.tools.some((tool) => tool.name === 'lookup'));
+      return sse(openAiResponseWriteEvents('final synthesized answer'));
+    };
+    const config = normalizeConfig({
+      providers: { test: { protocol: 'openai-responses', apiKeyEnv: 'TEST_OPENAI_KEY', baseURL: 'https://api.openai.com/v1', upload: 'inline', videoMode: 'frames' } },
+      segmentSeconds: 0.3, segmentOverlapSeconds: 0.05, segmentConcurrency: 1,
+      segmentTimeoutMs: 30_000, segmentMaxTokens: 512, segmentRetries: 0,
+      segmentMaxSegments: 20, segmentVideoWidth: 64, segmentVideoFps: 2,
+    });
+    const ctx = makeContext({ paths: { [audioRef.attachmentId]: audioPath }, credentials: { TEST_OPENAI_KEY: 'k' } });
+    const options = mediaOptions(audioRef);
+    const cache = { assets: new Map(), hash: new Map(), segmentAnalyses: new Map() };
+
+    const first = await collect(directMediaStream(options, ctx, config, { fetch: fakeFetch, cache }));
+    assert.equal(segmentCalls, 3);
+    assert.equal(finalCalls, 1);
+    assert.equal(first.filter((c) => c.type === 'text-delta').map((c) => c.text).join(''), 'final synthesized answer');
+    const finalBody = requests.at(-1);
+    const finalUserText = finalBody.input
+      .filter((item) => item.role === 'user')
+      .flatMap((item) => item.content)
+      .filter((part) => part.type === 'input_text')
+      .map((part) => part.text)
+      .join('\n');
+    assert.match(finalUserText, /长媒体分段分析/);
+    assert.match(finalUserText, /segment-note-1/);
+    assert.match(finalUserText, /segment-note-2/);
+    assert.match(finalUserText, /segment-note-3/);
+    assert.deepEqual(first.find((chunk) => chunk.type === 'usage').usage, {
+      inputTokens: 400, outputTokens: 28, totalTokens: 508, cacheReadTokens: 80, reasoningTokens: 8,
+    });
+
+    const second = await collect(directMediaStream(options, ctx, config, { fetch: fakeFetch, cache }));
+    assert.equal(segmentCalls, 3, 'cached segment notes avoid repeat model calls');
+    assert.equal(finalCalls, 2);
+    assert.equal(second.filter((c) => c.type === 'text-delta').map((c) => c.text).join(''), 'final synthesized answer');
+    assert.deepEqual(second.find((chunk) => chunk.type === 'usage').usage, {
+      inputTokens: 100, outputTokens: 7, totalTokens: 127, cacheReadTokens: 20, reasoningTokens: 2,
+    });
+  });
+
+  it('retries one failed segment and still sends the synthesized final request', async () => {
+    let segmentAttempts = 0;
+    let finalCalls = 0;
+    const fakeFetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(new URL(url).pathname, '/v1/responses');
+      if (typeof body.instructions === 'string' && body.instructions.includes('分段观察员')) {
+        segmentAttempts += 1;
+        if (segmentAttempts === 1) throw new TypeError('temporary network failure');
+        return sse(openAiResponseWriteEvents(`note-after-retry-${segmentAttempts}`));
+      }
+      finalCalls += 1;
+      return sse(openAiResponseWriteEvents('final after retry'));
+    };
+    const config = normalizeConfig({
+      providers: { test: { protocol: 'openai-responses', apiKeyEnv: 'TEST_OPENAI_KEY', baseURL: 'https://api.openai.com/v1', upload: 'inline', videoMode: 'frames' } },
+      segmentSeconds: 0.4, segmentOverlapSeconds: 0.05, segmentConcurrency: 1,
+      segmentTimeoutMs: 30_000, segmentMaxTokens: 512, segmentRetries: 1, segmentMaxSegments: 20,
+    });
+    const ctx = makeContext({ paths: { [audioRef.attachmentId]: audioPath }, credentials: { TEST_OPENAI_KEY: 'k' } });
+    const chunks = await collect(directMediaStream(mediaOptions(audioRef), ctx, config, { fetch: fakeFetch }));
+    assert.equal(segmentAttempts, 3);
+    assert.equal(finalCalls, 1);
+    assert.equal(chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join(''), 'final after retry');
+  });
+
+  it('segments video natively for Gemini and includes segment notes in the final synthesis', async () => {
+    let segmentCalls = 0;
+    let finalCalls = 0;
+    const fakeFetch = async (url, init) => {
+      const parsed = new URL(url);
+      assert.match(parsed.pathname, /:streamGenerateContent$/);
+      const body = JSON.parse(init.body);
+      if (body.systemInstruction?.parts?.[0]?.text?.includes('分段观察员')) {
+        segmentCalls += 1;
+        const mediaPart = body.contents[0].parts.find((part) => part.inline_data);
+        assert.equal(mediaPart.inline_data.mime_type, 'video/mp4');
+        return sse([{ candidates: [{ content: { role: 'model', parts: [{ text: `video-note-${segmentCalls}` }] }, finishReason: 'STOP' }] }]);
+      }
+      finalCalls += 1;
+      assert.match(JSON.stringify(body.contents), /video-note-1/);
+      return sse([{ candidates: [{ content: { role: 'model', parts: [{ text: 'final video answer' }] }, finishReason: 'STOP' }] }]);
+    };
+    const config = normalizeConfig({
+      providers: { test: { protocol: 'gemini', apiKeyEnv: 'GEMINI_TEST_KEY', baseURL: 'https://generativelanguage.googleapis.com/v1beta', upload: 'inline' } },
+      segmentSeconds: 0.6, segmentOverlapSeconds: 0.1, segmentConcurrency: 1,
+      segmentTimeoutMs: 30_000, segmentMaxTokens: 512, segmentRetries: 0, segmentMaxSegments: 20,
+      segmentVideoWidth: 64, segmentVideoFps: 2,
+    });
+    const ctx = makeContext({ paths: { [videoRef.attachmentId]: videoPath }, credentials: { GEMINI_TEST_KEY: 'gemini-secret' } });
+    const chunks = await collect(directMediaStream(mediaOptions(videoRef, { model: 'gemini-test' }), ctx, config, { fetch: fakeFetch }));
+    assert.ok(segmentCalls >= 2);
+    assert.equal(finalCalls, 1);
+    assert.equal(chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join(''), 'final video answer');
+  });
+
+  it('caps frame-fallback video segments at the video read limit so the tail is not skipped', async () => {
+    const longDir = await mkdtemp(join(tmpdir(), 'dsh-media-long-video-'));
+    const longVideo = join(longDir, 'long.mp4');
+    try {
+      await run(ffmpeg, [
+        '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-f', 'lavfi', '-i', 'testsrc2=size=64x48:rate=2',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000',
+        '-t', '65', '-c:v', 'mpeg4', '-q:v', '10', '-c:a', 'aac', '-shortest', longVideo,
+      ]);
+      const longRef = {
+        attachmentId: 'att-long-video', name: 'long.mp4', bytes: (await readFile(longVideo)).length,
+      };
+      let segmentCalls = 0;
+      let finalCalls = 0;
+      const fakeFetch = async (url, init) => {
+        assert.equal(new URL(url).pathname, '/v1/chat/completions');
+        const body = JSON.parse(init.body);
+        const isSegment = body.messages?.[0]?.role === 'system' && body.messages[0].content.includes('分段观察员');
+        if (isSegment) {
+          segmentCalls += 1;
+          const user = body.messages.find((message) => message.role === 'user');
+          const parts = Array.isArray(user.content) ? user.content : [];
+          assert.ok(parts.some((part) => part.type === 'image_url'), 'segment keeps visual frames');
+          assert.ok(parts.some((part) => part.type === 'input_audio'), 'segment keeps the audio track');
+          return sse([{ choices: [{ delta: { content: `long-video-note-${segmentCalls}` }, finish_reason: 'stop' }] }]);
+        }
+        finalCalls += 1;
+        assert.match(JSON.stringify(body.messages), /long-video-note-1/);
+        assert.match(JSON.stringify(body.messages), /long-video-note-2/);
+        return sse([{ choices: [{ delta: { content: 'long final answer' }, finish_reason: 'stop' }] }]);
+      };
+      const config = normalizeConfig({
+        providers: { test: { protocol: 'openai-chat', apiKeyEnv: 'TEST_OPENAI_KEY', baseURL: 'https://api.openai.com/v1', upload: 'inline' } },
+        segmentSeconds: 120, segmentOverlapSeconds: 0.5, maxFallbackVideoSeconds: 60, maxFallbackFrames: 24,
+        segmentConcurrency: 1, segmentTimeoutMs: 60_000, segmentMaxTokens: 256, segmentRetries: 0, segmentMaxSegments: 20,
+        segmentVideoWidth: 64, segmentVideoFps: 2,
+      });
+      const ctx = makeContext({
+        paths: { [longRef.attachmentId]: longVideo },
+        credentials: { TEST_OPENAI_KEY: 'k' },
+      });
+      const options = mediaOptions(longRef);
+      options.signal = AbortSignal.timeout(120_000);
+      const chunks = await collect(directMediaStream(options, ctx, config, { fetch: fakeFetch }));
+      assert.equal(segmentCalls, 2);
+      assert.equal(finalCalls, 1);
+      assert.equal(chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join(''), 'long final answer');
+    } finally {
+      await rm(longDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a media file that exceeds the segment count limit', async () => {
+    const config = normalizeConfig({
+      providers: { test: { protocol: 'openai-responses', apiKeyEnv: 'TEST_OPENAI_KEY', baseURL: 'https://api.openai.com/v1', upload: 'inline' } },
+      segmentSeconds: 0.2, segmentMaxSegments: 1,
+    });
+    const ctx = makeContext({ paths: { [audioRef.attachmentId]: audioPath }, credentials: { TEST_OPENAI_KEY: 'k' } });
+    await assert.rejects(collect(directMediaStream(mediaOptions(audioRef), ctx, config, {
+      fetch: async () => { throw new Error('network should not be reached'); },
+    })), { code: 'MEDIA_SEGMENT_LIMIT' });
+  });
+});
+
 describe('safety limits and media routing', () => {
   it('rejects unsupported routes, disabled media kinds, oversized files, and oversized durations', async () => {
     const ctx = makeContext({ paths: { [audioRef.attachmentId]: audioPath } });

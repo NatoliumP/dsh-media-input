@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-media-input",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Direct audio and video input for GPT- and Gemini-class multimodal models.",
   "type": "module",
